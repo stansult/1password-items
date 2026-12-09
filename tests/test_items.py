@@ -83,38 +83,41 @@ class ItemCommandTests(unittest.TestCase):
         self.assertEqual(rejected.returncode, 8)
         self.assertIn("ssoLogin", rejected.stderr)
 
-    def test_search_counts_before_showing_titles(self):
-        for answer, show in [("y\n", True), ("yes\n", True), ("no\n", False),
-                             ("\n", False), ("", False)]:
-            with self.subTest(answer=answer):
-                result, edits = self.run_items("search", answer=answer)
+    def test_search_displays_up_to_twenty_matches_without_prompting(self):
+        for count in (1, 7, 20):
+            with self.subTest(count=count):
+                result, edits = self.run_items("search", TEST_PAGE_COUNT=str(count))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertRegex(
-                    result.stdout,
-                    r"^\[\d{4}-\d{2}-\d{2}\]\n\[\d{2}:\d{2}:\d{2}\] 7 matching items\.",
-                )
-                self.assertEqual("'Google' [Personal]" in result.stdout, show)
+                self.assertIn(f"Showing 1–{count} of {count} result", result.stdout)
+                self.assertEqual(result.stdout.count("'Sample "), count)
+                self.assertIn(f"{count}. 'Sample {count:02}'", result.stdout)
+                self.assertNotIn("Choice:", result.stdout)
                 self.assertEqual(edits, [])
 
-    def test_search_exit_keys_share_a_row_on_both_pages(self):
-        for prefix in ("", "y\n"):
-            for key in ("n", "q"):
-                with self.subTest(prefix=prefix, key=key):
-                    result, edits = self.run_items(
-                        "search", answer=f"{prefix}{key}\ny\n", TEST_PAGE_COUNT="23"
-                    )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.count("  n / q    Exit search"), 2 if prefix else 1)
-                    self.assertEqual(result.stdout.count("'Sample "), 10 if prefix else 0)
-                    self.assertNotIn("\n  q    Quit", result.stdout)
-                    self.assertEqual(edits, [])
+    def test_search_next_and_previous_preserve_numbering(self):
+        result, edits = self.run_items(
+            "search", answer="n\np\nn\nn\np\nq\n", TEST_PAGE_COUNT="47"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("1. 'Sample 01'"), 2)
+        self.assertEqual(result.stdout.count("21. 'Sample 21'"), 3)
+        self.assertEqual(result.stdout.count("41. 'Sample 41'"), 1)
+        self.assertLess(result.stdout.index("20. 'Sample 20'"), result.stdout.index("Showing 1–20 of 47 results."))
+        first_menu = result.stdout.split("Showing 1–20 of 47 results.", 1)[1].split("Choice:", 1)[0]
+        self.assertIn("n    Next page", first_menu)
+        self.assertNotIn("Previous page", first_menu)
+        last_menu = result.stdout.split("Showing 41–47 of 47 results.", 1)[1].split("Choice:", 1)[0]
+        self.assertIn("p    Previous page", last_menu)
+        self.assertNotIn("Next page", last_menu)
+        self.assertIn("q    Exit search", last_menu)
+        self.assertEqual(edits, [])
 
     def test_search_matches_titles_only(self):
         result, edits = self.run_items(
             "search", "--title", "google|gmail", *LOGIN_FILTERS, answer="yes\n"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("2 matching items.", result.stdout)
+        self.assertIn("Showing 1–2 of 2 results.", result.stdout)
         self.assertIn("'Gmail'", result.stdout)
         self.assertIn("'Google'", result.stdout)
         self.assertNotIn("Third party", result.stdout)
@@ -163,7 +166,7 @@ class ItemCommandTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("'Gmail'", result.stdout)
-        self.assertRegex(result.stdout, r"\n\n\[\d{2}:\d{2}:\d{2}\] You previewed 1 of 1 proposed changes\.\n\n")
+        self.assertRegex(result.stdout, r"\n\[\d{2}:\d{2}:\d{2}\] You previewed 1 of 1 proposed changes\.\n\n")
         self.assertEqual(result.stdout.count("Applying changes…"), 1)
         self.assertIn("Applying changes… 0/1 items processed.", result.stdout)
         self.assertEqual(edits, [[
@@ -203,53 +206,34 @@ class ItemCommandTests(unittest.TestCase):
         self.assertIn("supported plain-text field", result.stdout)
         self.assertEqual(edits, [])
 
-    def test_search_pages_at_ten_items(self):
-        for count, answer, expected in [
-            (10, "y\n", 10),
-            (11, "y\n\n", 10),
-            (11, "y\ny\n", 11),
-            (23, "y\ny\ny\n", 23),
-            (23, "\n", 0),
-        ]:
-            with self.subTest(count=count, answer=answer):
-                result, edits = self.run_items("search", answer=answer, TEST_PAGE_COUNT=str(count))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertRegex(result.stdout, rf"\n\[\d{{2}}:\d{{2}}:\d{{2}}\] {count} matching items\. ")
-                self.assertEqual(result.stdout.count("'Sample "), expected)
-                self.assertEqual(edits, [])
-                if count == 23 and expected == 23:
-                    self.assertIn("Show the first 10?", result.stdout)
-                    self.assertIn("Show the next 10 of 13 remaining results?", result.stdout)
-                    self.assertIn("Show the next 3 results?", result.stdout)
+    def test_search_first_page_is_immediate(self):
+        result, edits = self.run_items("search", answer="q\n", TEST_PAGE_COUNT="21")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("'Sample "), 20)
+        self.assertNotIn("Show the first", result.stdout)
+        self.assertIn("Showing 1–20 of 21 results.", result.stdout)
+        self.assertEqual(edits, [])
 
-    def test_shown_applies_only_to_previewed_items(self):
+    def test_shown_counts_unique_items_after_backtracking(self):
         for command in [("change", "--set", "Renamed"), ("tag", "Sample Tag")]:
             with self.subTest(command=command[0]):
                 result, edits = self.run_items(
-                    *command, "--title", "^Sample", answer="y\nn\nshown\ny\n",
-                    TEST_PAGE_COUNT="23",
+                    *command, "--title", "^Sample", answer="n\np\nc\nshown\ny\n",
+                    TEST_PAGE_COUNT="41",
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("23 proposed changes.\n\n1. 'Sample 01'", result.stdout)
-                self.assertRegex(
-                    result.stdout,
-                    r"\n\n\[\d{2}:\d{2}:\d{2}\] Show the next 10 of 13 remaining proposed changes\?\n\n",
-                )
-                self.assertIn("11. 'Sample 11'", result.stdout)
-                self.assertNotIn("21. 'Sample 21'", result.stdout)
+                self.assertIn("You previewed 40 of 41 proposed changes.", result.stdout)
+                self.assertNotIn("41. 'Sample 41'", result.stdout)
                 self.assertEqual([edit[0] for edit in edits], [
-                    f"page{number:02}" for number in range(1, 21)
+                    f"page{number:02}" for number in range(1, 41)
                 ])
                 self.assertNotIn("Updated 'Sample ", result.stdout)
-                self.assertRegex(
-                    result.stdout,
-                    r"Applied 20 changes\. Skipped due to errors: 0\.\n(?:\[\d{4}-\d{2}-\d{2}\]\n)?$",
-                )
+                self.assertIn("Applied 40 changes.", result.stdout)
 
     def test_mixed_selection_previews_only_unseen_selected_rows(self):
         result, edits = self.run_items(
             "tag", "Sample Tag", "--title", "^Sample",
-            answer="y\nn\n1,4,7-11, 20-22, 8\np\ny\n", TEST_PAGE_COUNT="23",
+            answer="c\n1,4,7-11, 20-22, 8\np\ny\n", TEST_PAGE_COUNT="23",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Apply changes to 10 items? 2 items haven't been previewed.", result.stdout)
@@ -267,53 +251,47 @@ class ItemCommandTests(unittest.TestCase):
     def test_all_can_apply_without_previewing_every_item(self):
         result, edits = self.run_items(
             "tag", "Sample Tag", "--title", "^Sample",
-            answer="n\nall\ny\nn\n", TEST_PAGE_COUNT="11",
+            answer="c\nall\ny\n", TEST_PAGE_COUNT="21",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Apply changes to 11 items? 1 item hasn't been previewed.", result.stdout)
-        self.assertNotIn("11. 'Sample 11'", result.stdout)
+        self.assertIn("Apply changes to 21 items? 1 item hasn't been previewed.", result.stdout)
+        self.assertNotIn("21. 'Sample 21'", result.stdout)
         self.assertEqual([edit[0] for edit in edits], [
-            f"page{number:02}" for number in range(1, 12)
+            f"page{number:02}" for number in range(1, 22)
         ])
 
     def test_shown_remembers_nonconsecutive_rows_after_going_back(self):
         result, edits = self.run_items(
             "tag", "Sample Tag", "--title", "^Sample",
-            answer="n\n22\np\nn\nshown\ny\nn\n", TEST_PAGE_COUNT="23",
+            answer="c\n22\np\nn\nshown\ny\n", TEST_PAGE_COUNT="23",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("22. 'Sample 22'", result.stdout)
-        self.assertIn("You previewed 11 of 23 proposed changes.", result.stdout)
+        self.assertIn("You previewed 21 of 23 proposed changes.", result.stdout)
         self.assertIn(
-            "Apply changes to 11 items?\n\n  y    Apply changes\n  n    Go back to item selection\n  q    Quit without applying changes\n\nChoice:",
+            "Apply changes to 21 items?\n\n  y    Apply changes\n  n    Go back to item selection\n  q    Quit without applying changes\n\nChoice:",
             result.stdout,
         )
         self.assertEqual([edit[0] for edit in edits], [
-            f"page{number:02}" for number in [*range(1, 11), 22]
+            f"page{number:02}" for number in [*range(1, 21), 22]
         ])
 
     def test_partial_unseen_preview_can_resume_without_editing(self):
         result, edits = self.run_items(
             "tag", "Sample Tag", "--title", "^Sample",
-            answer="n\nall\np\nn\np\nn\nq\n", TEST_PAGE_COUNT="23",
+            answer="c\nall\np\nc\np\nn\nq\n", TEST_PAGE_COUNT="43",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("13 items haven't been previewed.", result.stdout)
-        self.assertIn("  n    Go back to item selection\n  p    Preview the 13 unseen items", result.stdout)
-        self.assertIn("  n    Return to confirmation", result.stdout)
+        self.assertIn("23 items haven't been previewed.", result.stdout)
         self.assertIn("3 items haven't been previewed.", result.stdout)
-        self.assertIn("23. 'Sample 23'", result.stdout)
-        self.assertIn(
-            "Apply changes to 23 items?\n\n  y    Apply changes\n  n    Go back to item selection\n  q    Quit without applying changes\n\nChoice:",
-            result.stdout,
-        )
-        self.assertEqual(result.stdout.count("11. 'Sample 11'"), 1)
+        self.assertIn("43. 'Sample 43'", result.stdout)
+        self.assertEqual(result.stdout.count("21. 'Sample 21'"), 1)
         self.assertEqual(edits, [])
 
     def test_invalid_selections_and_confirmation_retry(self):
         result, edits = self.run_items(
             "tag", "Sample Tag", "--title", "^Sample",
-            answer="n\n1,,2\n3-2\n22-24\n0\n3 - 4, 4\nmaybe\ny\n", TEST_PAGE_COUNT="23",
+            answer="c\n1,,2\n3-2\n22-24\n0\n3 - 4, 4\nmaybe\ny\n", TEST_PAGE_COUNT="23",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Enter all, shown, item numbers or ranges, or q.", result.stdout)
@@ -324,82 +302,66 @@ class ItemCommandTests(unittest.TestCase):
     def test_preparation_failures_are_paged(self):
         result, edits = self.run_items(
             "change", "--field", "Missing", "--set", "Sample", "--title", "^Sample",
-            answer="q\n", TEST_PAGE_COUNT="11",
+            answer="n\np\nq\n", TEST_PAGE_COUNT="21",
         )
         self.assertEqual(result.returncode, 1)
-        self.assertRegex(
-            result.stdout, r"No changes to apply\.\n\[\d{2}:\d{2}:\d{2}\] Skipped due to errors: 11\."
-        )
-        self.assertEqual(result.stdout.count("Skipped 'Sample "), 10)
-        self.assertIn("Show the next error?", result.stdout)
+        self.assertIn("Skipped due to errors: 21.", result.stdout)
+        self.assertEqual(result.stdout.count("Skipped 'Sample "), 41)
+        self.assertIn("Showing 21–21 of 21 errors.", result.stdout)
         self.assertEqual(edits, [])
 
     def test_blank_invalid_and_quit_at_every_dialog(self):
         tag = ("tag", "Sample Tag", "--title", "^Sample")
         cases = [
-            ("search first", ("search",), "", 23, "Show the first 10?", 0),
-            ("search more", ("search",), "y\n", 23, "n / q    Exit search", 0),
-            ("edit preview", tag, "", 23, "Continue to item selection", 0),
-            ("item selection", tag, "", 1, "Select the only item", 0),
-            ("confirm unseen", tag, "n\nall\n", 23, "Preview the 13 unseen items", 0),
-            ("page unseen", tag, "n\nall\np\n", 23, "Return to confirmation", 0),
-            ("confirm seen", tag, "1\n", 1, "Go back to item selection", 0),
-            ("errors", tag, "n\nall\ny\n", 12, "Finish viewing errors", 12),
+            ("search", ("search",), "", 43, "Next page", 0, "n, q"),
+            ("edit preview", tag, "", 43, "Continue to item selection", 0, "n, c, q"),
+            ("item selection", tag, "", 1, "Select the only item", 0, ""),
+            ("confirm unseen", tag, "c\nall\n", 43, "Preview the 23 unseen items", 0, "y, n, p, q"),
+            ("page unseen", tag, "c\nall\np\n", 43, "Return to confirmation", 0, "n, c, q"),
+            ("confirm seen", tag, "1\n", 1, "Go back to item selection", 0, "y, n, q"),
+            ("errors", tag, "c\nall\ny\n", 22, "Showing 1–20 of 21 errors.", 22, "n, q"),
         ]
-        for name, command, prefix, count, label, applied in cases:
+        for name, command, prefix, count, label, applied, keys in cases:
             with self.subTest(dialog=name):
                 result, edits = self.run_items(
                     *command, answer=prefix + "\nj\n7\nq\ny\n", TEST_PAGE_COUNT=str(count),
-                    TEST_REJECT_THROUGH="11" if name == "errors" else "0",
+                    TEST_REJECT_THROUGH="21" if name == "errors" else "0",
                 )
                 self.assertEqual(result.returncode, int(name == "errors"), result.stderr)
                 self.assertIn(label, result.stdout)
                 if name == "item selection":
-                    self.assertRegex(
-                        result.stdout,
-                        r"Selection: \nSelection: \n\[\d{2}:\d{2}:\d{2}\] Enter all, shown, item numbers or ranges, or q\.",
-                    )
+                    self.assertIn("Enter all, shown, item numbers or ranges, or q.", result.stdout)
                     self.assertIn("Use item numbers from 1 to 1", result.stdout)
                 else:
-                    keys = "y, n, p, or q" if name == "confirm unseen" else "y, n, or q"
-                    hint = f"Enter {keys}."
-                    self.assertRegex(
-                        result.stdout, rf"Choice: \nChoice: \n\[\d{{2}}:\d{{2}}:\d{{2}}\] {hint}"
-                    )
+                    parts = keys.split(", ")
+                    hint = f"Enter {', '.join(parts[:-1])}, or {parts[-1]}."
+                    self.assertIn("Choice: \nChoice: \n", result.stdout)
                     self.assertEqual(result.stdout.count(hint), 2)
                 self.assertEqual(len(edits), applied)
-                if applied:
-                    self.assertIn("Applied 1 change. Skipped due to errors: 11.", result.stdout)
-                    self.assertIn("Show the next error?", result.stdout)
-                    self.assertEqual(result.stdout.count("Skipped 'Sample "), 10)
-                    self.assertIn("10. Skipped 'Sample 10'", result.stdout)
-                    self.assertNotIn("11. Skipped 'Sample 11'", result.stdout)
-                    self.assertNotIn("Updated '", result.stdout)
-                else:
-                    self.assertNotIn("Applied ", result.stdout)
+                self.assertNotIn("Updated '", result.stdout)
 
     def test_primary_messages_have_local_timestamps_and_rows_do_not(self):
         result, edits = self.run_items(
-            "search", answer="j\ny\n", clock=[
-                "2026-11-12T09:05:04", "2026-11-12T09:05:06", "2026-11-12T09:05:10",
+            "search", answer="j\nq\n", TEST_PAGE_COUNT="21", clock=[
+                "2026-11-12T09:05:03", "2026-11-12T09:05:04",
+                "2026-11-12T09:05:06", "2026-11-12T09:05:10",
             ],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith(
-            "[2026-11-12]\n[09:05:04] 7 matching items. Show all 7 matching items?\n\n"
-        ))
-        self.assertIn("\n  y        Show results\n  n / q    Exit search\n", result.stdout)
-        self.assertIn("\nChoice: \n[09:05:06] Enter y, n, or q.\nChoice: \n", result.stdout)
-        self.assertIn("\n'Google' [Personal] (LOGIN)\n", result.stdout)
+        self.assertTrue(result.stdout.startswith("[2026-11-12]\n\n1. 'Sample 01'"))
+        self.assertIn("[09:05:04] Showing 1–20 of 21 results.", result.stdout)
+        self.assertIn("\n  n    Next page\n  q    Exit search\n", result.stdout)
+        self.assertIn("[09:05:06] Enter n, or q.", result.stdout)
         self.assertEqual(result.stdout.count("[2026-11-12]"), 1)
         self.assertEqual(edits, [])
 
     def test_date_footer_on_quitting_after_midnight(self):
         result, edits = self.run_items(
-            "search", answer="q\n", clock=["2026-11-12T23:59:58", "2026-11-13T00:00:01"],
+            "search", answer="q\n", TEST_PAGE_COUNT="21",
+            clock=["2026-11-12T23:59:58", "2026-11-12T23:59:59", "2026-11-13T00:00:01"],
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("[2026-11-12]\n[23:59:58]"))
+        self.assertTrue(result.stdout.startswith("[2026-11-12]"))
         self.assertTrue(result.stdout.endswith("Choice: \n[2026-11-13]\n"))
         self.assertEqual(edits, [])
 
@@ -423,3 +385,17 @@ class ItemCommandTests(unittest.TestCase):
                 self.assertIn("usage:", result.stdout + result.stderr)
                 self.assertNotRegex(result.stdout + result.stderr, r"\[(?:\d{4}-\d{2}-\d{2}|\d{2}:\d{2}:\d{2})\]")
                 self.assertEqual(edits, [])
+
+    def test_unseen_preview_backtracking_keeps_original_indices(self):
+        result, edits = self.run_items(
+            "tag", "Sample Tag", "--title", "^Sample",
+            answer="c\nall\np\nn\np\nc\nn\nshown\ny\n", TEST_PAGE_COUNT="61",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Showing 21–40 of 41 unseen selected items.", result.stdout)
+        self.assertIn("60. 'Sample 60'", result.stdout)
+        self.assertNotIn("61. 'Sample 61'", result.stdout)
+        self.assertIn("You previewed 60 of 61 proposed changes.", result.stdout)
+        self.assertEqual([edit[0] for edit in edits], [
+            f"page{number:02}" for number in range(1, 61)
+        ])

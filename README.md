@@ -16,7 +16,7 @@ On macOS, you can enable CLI authentication in the 1Password desktop app under *
 python3 1password-items.py search --category Login --title 'google|gmail'
 ```
 
-Search shows the number of matches first. Enter `y` to display the first page. At any search prompt, enter `n` or `q` to exit search. With no filters, the count covers all active items available to the current CLI account.
+Search immediately displays the first page of numbered results, followed by the displayed range and total. Enter `n` for the next page, `p` for the previous page, or `q` to exit. Navigation options appear only when that page exists. A single page is displayed in full and the command exits.
 
 All three commands accept the same filters. Combine them to narrow the results.
 
@@ -50,7 +50,7 @@ The tag can be new or already in use. The script keeps existing tags and skips i
 
 ## Review and apply changes
 
-Search results, edit previews, and error lists display at most 10 items per page. Enter `y` at a paging prompt to continue, or `n` to stop listing and continue to the step named in the prompt.
+Search results, edit previews, and error lists display at most 20 items per page, controlled by the single `PAGE_SIZE` setting in the script. Use `n` for the next page and `p` for the previous page. In edit previews, `c` continues to item selection or returns to confirmation. Visiting a page again keeps the same item numbers and counts each displayed item once toward `shown`. At confirmation, `n` still returns to item selection.
 
 Both edit commands require a search filter. Item numbers stay fixed across the whole batch. At the selection prompt, enter one of the following:
 

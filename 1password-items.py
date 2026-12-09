@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 
-PAGE_SIZE = 10
+PAGE_SIZE = 20
 
 
 class RunOutput:
@@ -19,13 +19,18 @@ class RunOutput:
         self.first_date = None
         self.date_stream = None
 
-    def message(self, message, *, file=None):
-        stream = sys.stdout if file is None else file
-        current = self.now()
+    def begin(self, current=None, *, file=None):
         if self.first_date is None:
+            stream = sys.stdout if file is None else file
+            current = self.now() if current is None else current
             self.first_date = current.date()
             self.date_stream = stream
             print(f"[{self.first_date.isoformat()}]", file=stream, flush=True)
+
+    def message(self, message, *, file=None):
+        stream = sys.stdout if file is None else file
+        current = self.now()
+        self.begin(current, file=stream)
         print(f"[{current:%H:%M:%S}] {message}", file=stream, flush=True)
 
     def cli_message(self, message, details):
@@ -189,33 +194,43 @@ def ask(output, question, options, *, pending_edit=False, parse=None):
 
 
 def show_pages(output, rows, *, kind, stop_option, pending_edit=False):
-    shown = 0
-    while shown < len(rows):
-        page = rows[shown:shown + PAGE_SIZE]
+    shown = set()
+    start = 0
+    while start < len(rows):
+        end = min(start + PAGE_SIZE, len(rows))
+        output.begin()
         print()
-        for row in page:
+        for row in rows[start:end]:
             print(row)
         print()
-        shown += len(page)
-        if shown == len(rows):
+        shown.update(range(start, end))
+        summary = f"Showing {start + 1}–{end} of {len(rows)} {kind}{'' if len(rows) == 1 else 's'}."
+        if len(rows) <= PAGE_SIZE:
+            output.message(summary)
             break
 
-        remaining = len(rows) - shown
-        if remaining > PAGE_SIZE:
-            question = f"Show the next {PAGE_SIZE} of {remaining} remaining {kind}s?"
-        elif remaining == 1:
-            question = f"Show the next {kind}?"
+        options = []
+        if end < len(rows):
+            options.append(("n", "Next page"))
+        if start:
+            options.append(("p", "Previous page"))
+        if stop_option is not None:
+            options.append(stop_option)
         else:
-            question = f"Show the next {remaining} {kind}s?"
-        if ask(output, question, [("y", "Show the next page"), stop_option],
-               pending_edit=pending_edit) == "n":
+            options.append(("q", "Exit search" if kind == "result" else "Quit"))
+        choice = ask(output, summary, options, pending_edit=pending_edit)
+        if choice == "n":
+            start = end
+        elif choice == "p":
+            start -= PAGE_SIZE
+        else:
             break
     return shown
 
 
 def show_errors(output, errors):
     try:
-        show_pages(output, errors, kind="error", stop_option=("n", "Finish viewing errors"))
+        show_pages(output, errors, kind="error", stop_option=None)
     except QuitDialog:
         pass
 
@@ -270,16 +285,16 @@ def confirm_selection(output, rows, selected, shown):
             return answer == "y"
         displayed = show_pages(
             output, [rows[index] for index in unseen], kind="unseen selected item",
-            stop_option=("n", "Return to confirmation"), pending_edit=True,
+            stop_option=("c", "Return to confirmation"), pending_edit=True,
         )
-        shown.update(unseen[:displayed])
+        shown.update(unseen[index] for index in displayed)
 
 
 def select_items(output, rows):
     count = len(rows)
-    shown = set(range(show_pages(
-        output, rows, kind="proposed change", stop_option=("n", "Continue to item selection"), pending_edit=True,
-    )))
+    shown = show_pages(
+        output, rows, kind="proposed change", stop_option=("c", "Continue to item selection"), pending_edit=True,
+    )
     while True:
         selected = ask(
             output, f"You previewed {len(shown)} of {count} proposed changes.",
@@ -426,19 +441,11 @@ def main(*, now=datetime.now):
             output.message("No matching items.")
             return 0
         if args.command == "search":
-            count = len(items)
-            summary = f"{count} matching {'item' if count == 1 else 'items'}."
-            if count == 1:
-                question = "Show it?"
-            elif count <= PAGE_SIZE:
-                question = f"Show all {count} matching items?"
-            else:
-                question = f"Show the first {PAGE_SIZE}?"
-            if ask(output, f"{summary} {question}", [
-                ("y", "Show results"), ("n / q", "Exit search"),
-            ]) == "y":
-                show_pages(output, [describe(item) for item in items],
-                           kind="result", stop_option=("n / q", "Exit search"))
+            show_pages(
+                output,
+                [f"{number}. {describe(item)}" for number, item in enumerate(items, start=1)],
+                kind="result", stop_option=None,
+            )
             return 0
         return apply_edits(output, args, items)
     except FileNotFoundError:
