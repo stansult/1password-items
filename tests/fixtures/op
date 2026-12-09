@@ -45,11 +45,64 @@ if args[:2] == ["item", "list"]:
         sys.exit(exit_status)
     print(json.dumps([{k: v for k, v in row.items() if k != "fields"} for row in items]))
 elif args[:2] == ["item", "get"]:
-    assert args[3:] == ["--vault", "vault-id", "--format", "json"]
+    assert args[3:] in (
+        ["--vault", "vault-id", "--format", "json"],
+        ["--vault", "vault-id", "--reveal", "--format", "json"],
+    )
     row = next(row for row in items if row["id"] == args[2])
     if row["id"] == "google" and os.getenv("TEST_REFRESH_TAG"):
         row["tags"].append("Added after preview")
+    if "--reveal" in args and row["id"] == "google":
+        row["fields"][1]["value"] = "fixture-password"
+        row["fields"].append(dict(id="notesPlain", label="notesPlain", type="STRING", value="fixture note"))
+        row["fields"].append(dict(id="otp", label="otp", type="OTP", value="otpauth://fixture"))
+        row.update(version=1, urls=[dict(href="https://example.com", primary=True)],
+                   sections=[dict(id="sect123", label="Details")], favorite=True)
+        mode = os.environ.get("TEST_COPY_MODE")
+        if mode == "files":
+            row["files"] = [dict(id="file1", name="attachment")]
+        elif mode == "passkey":
+            row["passkeys"] = [dict(id="passkey1")]
+        elif mode == "provider":
+            row["fields"].append(dict(id="provider", type="UNKNOWN", value="ssoLogin"))
+        elif mode == "changed":
+            marker = os.environ["TEST_COPY_MARKER"]
+            if os.path.exists(marker):
+                row["version"] = 2
+            open(marker, "a").close()
+    if "--reveal" not in args and row["id"] == "google":
+        row["fields"][1]["value"] = "fixture-password"
+        row["fields"].extend([
+            dict(id="otp", label="otp", type="OTP", value="otpauth://private-fixture"),
+            dict(id="unknown", label="unknown", type="UNKNOWN", value="private-unknown-value"),
+        ])
+        row["sections"] = [dict(id="sect123", label="Details")]
+    if os.environ.get("TEST_COPY_MODE") == "multi-url" and row["id"] == "google":
+        row["urls"] = [
+            dict(href="https://one.example.com", primary=True, label="Main"),
+            dict(href="https://two.example.com", primary=False, label="Other"),
+        ]
+    extra_fields = int(os.environ.get("TEST_INSPECT_FIELDS", "0"))
+    if extra_fields and "--reveal" not in args:
+        row["fields"] = [
+            dict(id=f"field{number:02}", label=f"field{number:02}", type="STRING", value=f"value{number:02}")
+            for number in range(1, extra_fields + 1)
+        ]
+    if os.environ.get("TEST_INSPECT_FAILURE") and "--reveal" not in args:
+        print("private diagnostic", file=sys.stderr)
+        sys.exit(8)
     print(json.dumps(row))
+elif args[:2] == ["item", "create"]:
+    assert len(args) == 7 and args[2] == "-" and args[3] == "--vault"
+    assert args[5:] == ["--format", "json"]
+    template = json.load(sys.stdin)
+    assert not {"id", "vault", "version", "created_at", "updated_at"} & template.keys()
+    with open(os.environ["TEST_OP_LOG"], "a") as out:
+        print(json.dumps(dict(operation="create", vault=args[4], template=template)), file=out)
+    if os.environ.get("TEST_COPY_MODE") == "create-failure":
+        print("error containing fixture-password", file=sys.stderr)
+        sys.exit(8)
+    print(json.dumps(dict(id="new-copy-id", **template)))
 elif args[:2] == ["item", "edit"]:
     assert args[3:5] == ["--vault", "vault-id"]
     with open(os.environ["TEST_OP_LOG"], "a") as out:

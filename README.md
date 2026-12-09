@@ -1,6 +1,6 @@
 # 1Password Items
 
-Search saved 1Password items by title, tag, category, or vault. Preview bulk field changes and tag additions, then choose which items to update.
+Search saved 1Password items by title, tag, category, or vault. Preview bulk field changes and tag additions, or create one copy with field replacements.
 
 ## Setup
 
@@ -13,19 +13,32 @@ On macOS, you can enable CLI authentication in the 1Password desktop app under *
 ## Search
 
 ```sh
-python3 1password-items.py search --category Login --title 'google|gmail'
+python3 1password-items.py search --category Login --regex --title 'google|gmail'
 ```
 
-Search immediately displays the first page of numbered results, followed by the displayed range and total. Enter `n` for the next page, `p` for the previous page, or `q` to exit. Navigation options appear only when that page exists. A single page is displayed in full and the command exits.
+Search immediately displays the first page of numbered results, followed by the displayed range and total. Enter `n` for the next page, `p` for the previous page, or `q` to exit. Navigation options appear only when that page exists. The search menu stays open even when all results fit on one page. For one result, the menu offers `i` to inspect it and `q` to exit, and omits the range summary. For multiple results, enter `i NUMBER` to inspect an item by its original list number.
 
-All three commands accept the same filters. Combine them to narrow the results.
+Inspection shows field names and IDs, sections, types, values, and whether a field supports replacement through `--set`. Passwords, OTP secrets, and unsupported field types display as `[hidden]`. Values in ordinary text fields remain visible, so inspect only where you can display that information. Field lists use the shared pager. After displaying the inspected item, search exits. For field lists spanning multiple pages, use `n` and `p` to navigate and `q` to exit.
+
+All four commands accept the same filters. Combine them to narrow the results.
 
 | Filter | Matches |
 | --- | --- |
-| `--title REGEX` | A case-insensitive regular expression applied to the title |
-| `--has-tag TAG` | An exact existing tag |
+| `--title TEXT` | A case-insensitive literal substring in the title |
+| `--regex` | Interpret supplied `--title` and `--has-tag` filters as regular expressions |
+| `--has-tag TAG` | An exact, case-sensitive existing tag; regex with `--regex` |
 | `--category CATEGORY` | A 1Password category, such as `Login` |
 | `--vault VAULT` | A vault name or ID |
+
+Title searches are literal by default. For example, `--title 'Workday | Aerospace'` treats the pipe as ordinary text. `--regex` enables regex for both `--title` and `--has-tag` when supplied. Title patterns are case-insensitive. Tag patterns are case-sensitive and match any part of any existing tag; use `(?i)` in a tag pattern to ignore case. Without `--regex`, tags match exactly. Other filters, replacement text, and field values remain literal. For an exact title match, use `--regex --title '^Workday \| Aerospace$'`.
+
+For example, find entries with tags under `jobs/`:
+
+```sh
+python3 1password-items.py search --regex --has-tag '^jobs/'
+```
+
+If both title and tag filters are supplied, an item must match both. Regex filters never match an item with no tags through `--has-tag`.
 
 ## Change a field
 
@@ -43,16 +56,35 @@ The preview displays both the current and proposed values. The script passes the
 ## Add a tag
 
 ```sh
-python3 1password-items.py tag 'Google Accounts' --category Login --title 'google|gmail'
+python3 1password-items.py tag 'Google Accounts' --category Login --regex --title 'google|gmail'
 ```
 
 The tag can be new or already in use. The script keeps existing tags and skips items that already have the requested tag.
+
+## Copy one item
+
+```sh
+python3 1password-items.py copy --title 'Workday | Aerospace' \
+  --set title 'Workday | Another employer' \
+  --set 'website 1' 'https://another.example.com' \
+  --set username 'another@example.com'
+```
+
+Copy requires a search filter and one or more `--set FIELD VALUE` replacements. If several sources match, page through the results using `n` and `p`, then enter `c` and select exactly one by its numbered search result. Review the source, destination, and field changes, then enter `y` at **Create 1 copy?**. Enter `n` to return to source selection or `q` to cancel.
+
+The destination defaults to the source vault. Use `--to-vault NAME_OR_ID` to choose another vault. Replacements support `title`, existing plain-text fields by name or ID, and existing website URLs using the `website N` labels shown by inspection. For example, `--set 'website 1' 'https://another.example.com'` changes the first website. Numbering follows the source URL order. Replacing a URL preserves its other settings and all other websites. Blank URLs and nonexistent website numbers are rejected. Use `--section NAME_OR_ID` to disambiguate named fields. Specify each target field once. Replacement values appear in your terminal and shell history, so use non-sensitive replacements.
+
+The copy template retains supported field values, including passwords and OTP secrets, along with notes, sections, tags, URLs, and the favorite flag. Credentials are read into memory with `op item get --reveal` and sent to `op item create` through standard input. The source is re-read after confirmation and a detected change stops creation.
+
+Sources with attachments, document content, unsupported field types (including sign-in-provider fields), or unrecognized top-level data are rejected. Passkeys cannot be copied by this JSON-based workflow. Use the 1Password app for those entries. Live-vault preservation has yet to be verified.
+
+Creation is a single CLI operation. A successful run reports the new item ID. Rerunning creates another copy. After a failed or interrupted creation, inspect the destination vault before retrying because the request may have reached 1Password.
 
 ## Review and apply changes
 
 Search results, edit previews, and error lists display at most 20 items per page, controlled by the single `PAGE_SIZE` setting in the script. Use `n` for the next page and `p` for the previous page. In edit previews, `c` continues to item selection or returns to confirmation. Visiting a page again keeps the same item numbers and counts each displayed item once toward `shown`. At confirmation, `n` still returns to item selection.
 
-Both edit commands require a search filter. Item numbers stay fixed across the whole batch. At the selection prompt, enter one of the following:
+The `change` and `tag` commands require a search filter. Item numbers stay fixed across the whole batch. At the selection prompt, enter one of the following:
 
 - `all` selects the entire batch, including items you haven't previewed.
 - `shown` selects every item displayed so far.
